@@ -602,7 +602,7 @@
           <button class="btn btn-xs" onclick="changeFont(-1)" title="Меньше">A-</button>
           <button class="btn btn-xs" onclick="changeFont(1)" title="Больше">A+</button>
         </div>
-        <button class="btn btn-sm" id="ui-sync-btn" onclick="setTab('sync')">☁️ Git</button>
+        <button class="btn btn-sm" id="ui-sync-btn" onclick="setTab('sync')">🐙 Синхр.</button>
         <button class="btn btn-sm" id="ui-theme-btn" onclick="toggleTheme()" title="Тема">🌙</button>
       </div>
     </div>
@@ -850,7 +850,6 @@
       });
       res.xp = Math.max(Number(l.xp) || 0, Number(r.xp) || 0);
 
-      // Подсказки миссий: сохраняем максимум открытых подсказок
       ['polyHints', 'ciscoHints', 'mtHints'].forEach(function (hk) {
         const allIds = new Set(Object.keys(l[hk]).concat(Object.keys(r[hk])));
         const merged = {};
@@ -860,7 +859,6 @@
         res[hk] = merged;
       });
 
-      // Результаты автопроверок лаб: сохраняем лучший проход
       const lrIds = new Set(Object.keys(l.labResults).concat(Object.keys(r.labResults)));
       const mergedLr = {};
       lrIds.forEach(function (id) {
@@ -873,7 +871,6 @@
       });
       res.labResults = mergedLr;
 
-      // Карты с поштучной меткой времени (Last-Write-Wins)
       const mapKeys = ['labCode', 'notes', 'diag', 'certStatus', 'jobs'];
       mapKeys.forEach(function (mk) {
         const allIds = new Set(Object.keys(l[mk]).concat(Object.keys(r[mk])));
@@ -911,7 +908,6 @@
     let disconnectArmed = false;
     let gistTokenShown = false;
 
-    // Состояние живой синхронизации GitHub (не сохраняется в JSON прогресса)
     let gistSyncInFlight = false;
     let gistSyncQueued = false;
     let lastAutoPullAt = 0;
@@ -931,7 +927,6 @@
           const old = safeStorageGet('devops_academy_2026_v1');
           if (old) state = normalizeState(JSON.parse(old));
         }
-        // Мягкий перевод на GitHub как основной способ синхронизации, если Google Диск ещё не настроен
         if (!state.gitFirstMigrated) {
           const gd = getGdriveCfg();
           if (!gd.url) state.syncSub = 'gist';
@@ -1008,7 +1003,6 @@
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     }
 
-    // Theme & Font
     function applyTheme() {
       document.documentElement.setAttribute('data-theme', state.theme === 'light' ? 'light' : 'dark');
       const btn = document.getElementById('ui-theme-btn');
@@ -1029,7 +1023,6 @@
       saveState(true);
     }
 
-    // Timer
     let timerSec = 25 * 60;
     let timerInt = null;
     function renderTimer() {
@@ -1146,7 +1139,6 @@
       }
     }
 
-    // Navigation
     function setTab(id) {
       state.tab = id;
       toggleSheet(false);
@@ -3657,7 +3649,7 @@
             '</div>' +
             '<div class="row">' +
               '<button class="btn btn-primary" onclick="state.activeMod=\'' + nextMod.id + '\';state.modSub=\'theory\';setTab(\'learn\');">Открыть этап →</button>' +
-              '<button class="btn" onclick="setTab(\'hub\');state.hubSub=\'pet\';renderApp();">4 пет-проекта</button>' +
+              '<button class="btn" onclick="state.hubSub=\'pet\';setTab(\'hub\');">4 пет-проекта</button>' +
             '</div>' +
           '</div>' +
           '<div class="grid-6">' +
@@ -3882,7 +3874,6 @@
       }
     }
 
-    // Единый безопасный движок синхронизации: Pull -> Smart Merge -> Push (при изменениях)
     function syncWithGist(mode, opts) {
       const options = opts || {};
       const silent = !!options.silent;
@@ -3928,7 +3919,6 @@
             if (!silent) toast('Существующий Gist не найден. Нажми «Синхронизировать сейчас», чтобы создать новый.', true);
             return;
           }
-          // Создаём новый приватный Gist
           return createAcademyGist(cfg.token, state).then(function (created) {
             cfg.gistId = created.id;
             cfg.lastSync = Date.now();
@@ -4458,7 +4448,6 @@
       if (document.visibilityState === 'visible') {
         maybeAutoPull('focus');
       } else if (document.visibilityState === 'hidden' && syncTimer) {
-        // Попытка дожать несохранённые правки при сворачивании вкладки
         clearTimeout(syncTimer);
         syncTimer = null;
         const gs = getGistCfg();
