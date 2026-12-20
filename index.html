@@ -231,6 +231,9 @@
     .btn-amber { background: #d97706; border-color: #f59e0b; color: #ffffff; }
     .btn-rose { background: #be123c; border-color: #fb7185; color: #ffffff; }
     .btn-active { border-color: var(--sky); background: var(--sky-dim); color: var(--sky); }
+    .btn-sync-ok { border-color: rgba(16, 185, 129, 0.55); background: var(--emerald-dim); color: var(--emerald); }
+    .btn-sync-err { border-color: rgba(251, 113, 133, 0.55); background: var(--rose-dim); color: var(--rose); }
+    .btn-sync-busy { border-color: rgba(56, 189, 248, 0.55); background: var(--sky-dim); color: var(--sky); }
 
     /* Badges */
     .badge {
@@ -599,7 +602,7 @@
           <button class="btn btn-xs" onclick="changeFont(-1)" title="Меньше">A-</button>
           <button class="btn btn-xs" onclick="changeFont(1)" title="Больше">A+</button>
         </div>
-        <button class="btn btn-sm" id="ui-sync-btn" onclick="setTab('sync')">☁️ Синхр.</button>
+        <button class="btn btn-sm" id="ui-sync-btn" onclick="setTab('sync')">☁️ Git</button>
         <button class="btn btn-sm" id="ui-theme-btn" onclick="toggleTheme()" title="Тема">🌙</button>
       </div>
     </div>
@@ -626,12 +629,14 @@
 
   <script>
     // =========================================================================
-    // 1. ХРАНИЛИЩЕ, СИНХРОНИЗАЦИЯ И КОНСТАНТЫ
+    // 1. ХРАНИЛИЩЕ, СИНХРОНИЗАЦИЯ ЧЕРЕЗ GITHUB (GIT) И КОНСТАНТЫ
     // =========================================================================
     const STORE_KEY = 'devops_academy_2026_v2';
     const SNAPS_KEY = 'devops_academy_snaps_v1';
     const GDRIVE_SYNC_KEY = 'devops_academy_gdrive_cfg_v1';
     const GIST_SYNC_KEY = 'devops_academy_gist_cfg_v1';
+    const GIST_FILE_NAME = 'devops_academy_progress.json';
+    const GIST_DESCRIPTION = 'DevOps Старт 2026 — прогресс';
 
     const memStorage = {};
     let storageAvailable = true;
@@ -713,12 +718,13 @@
       { id: 'certs', label: '🎓 Сертификаты 0₽', short: 'Сертиф.', ico: '🎓' },
       { id: 'jobs', label: '💼 Работа (СПб)', short: 'Работа', ico: '💼' },
       { id: 'hub', label: '🎬 Видео · Проекты', short: 'Проекты', ico: '🚀' },
-      { id: 'sync', label: '☁️ Синхронизация', short: 'Синхр.', ico: '☁️' }
+      { id: 'sync', label: '🐙 Git / Синхр.', short: 'Синхр.', ico: '🐙' }
     ];
 
     function createDefaultState() {
       return {
-        schemaVersion: 2,
+        schemaVersion: 3,
+        gitFirstMigrated: true,
         updatedAt: Date.now(),
         deviceName: detectDeviceName(),
         theme: 'dark',
@@ -764,7 +770,7 @@
         cardIdx: 0,
         cardFlip: false,
         cardsOk: [],
-        syncSub: 'gdrive',
+        syncSub: 'gist',
         itemTimestamps: {}
       };
     }
@@ -784,6 +790,56 @@
       return out;
     }
 
+    function stableSerialize(val) {
+      if (val === null || val === undefined) return 'null';
+      if (typeof val !== 'object') return JSON.stringify(val);
+      if (Array.isArray(val)) return '[' + val.map(stableSerialize).join(',') + ']';
+      const keys = Object.keys(val).sort();
+      return '{' + keys.map(function (k) { return JSON.stringify(k) + ':' + stableSerialize(val[k]); }).join(',') + '}';
+    }
+
+    function progressSignature(sRaw) {
+      const s = normalizeState(sRaw);
+      const sortArr = function (a) { return a.slice().sort(); };
+      return stableSerialize({
+        xp: Number(s.xp) || 0,
+        ghUser: s.ghUser || '',
+        theoryDone: sortArr(s.theoryDone),
+        labsDone: sortArr(s.labsDone),
+        interviewOk: sortArr(s.interviewOk),
+        polyDone: sortArr(s.polyDone),
+        ciscoDone: sortArr(s.ciscoDone),
+        mtDone: sortArr(s.mtDone),
+        gameDone: sortArr(s.gameDone),
+        petDone: sortArr(s.petDone),
+        cardsOk: sortArr(s.cardsOk),
+        labCode: s.labCode,
+        labResults: s.labResults,
+        notes: s.notes,
+        diag: s.diag,
+        polyHints: s.polyHints,
+        ciscoHints: s.ciscoHints,
+        mtHints: s.mtHints,
+        certStatus: s.certStatus,
+        jobs: s.jobs
+      });
+    }
+
+    function hasMeaningfulProgress(sRaw) {
+      const s = normalizeState(sRaw);
+      return (Number(s.xp) || 0) > 0 ||
+        s.theoryDone.length > 0 ||
+        s.labsDone.length > 0 ||
+        s.polyDone.length > 0 ||
+        s.ciscoDone.length > 0 ||
+        s.mtDone.length > 0 ||
+        s.petDone.length > 0 ||
+        Object.keys(s.labCode).length > 0 ||
+        Object.keys(s.notes).length > 0 ||
+        Object.keys(s.certStatus).length > 0 ||
+        Object.keys(s.jobs).length > 0;
+    }
+
     function smartMerge(localRaw, remoteRaw) {
       const l = normalizeState(localRaw);
       const r = normalizeState(remoteRaw);
@@ -793,6 +849,31 @@
         res[k] = Array.from(new Set([].concat(l[k], r[k])));
       });
       res.xp = Math.max(Number(l.xp) || 0, Number(r.xp) || 0);
+
+      // Подсказки миссий: сохраняем максимум открытых подсказок
+      ['polyHints', 'ciscoHints', 'mtHints'].forEach(function (hk) {
+        const allIds = new Set(Object.keys(l[hk]).concat(Object.keys(r[hk])));
+        const merged = {};
+        allIds.forEach(function (id) {
+          merged[id] = Math.max(Number(l[hk][id] || 0), Number(r[hk][id] || 0));
+        });
+        res[hk] = merged;
+      });
+
+      // Результаты автопроверок лаб: сохраняем лучший проход
+      const lrIds = new Set(Object.keys(l.labResults).concat(Object.keys(r.labResults)));
+      const mergedLr = {};
+      lrIds.forEach(function (id) {
+        const lv = l.labResults[id];
+        const rv = r.labResults[id];
+        if (lv && !rv) mergedLr[id] = lv;
+        else if (!lv && rv) mergedLr[id] = rv;
+        else if ((rv.passed || 0) > (lv.passed || 0)) mergedLr[id] = rv;
+        else mergedLr[id] = lv;
+      });
+      res.labResults = mergedLr;
+
+      // Карты с поштучной меткой времени (Last-Write-Wins)
       const mapKeys = ['labCode', 'notes', 'diag', 'certStatus', 'jobs'];
       mapKeys.forEach(function (mk) {
         const allIds = new Set(Object.keys(l[mk]).concat(Object.keys(r[mk])));
@@ -817,6 +898,7 @@
         });
         res[mk] = merged;
       });
+
       if ((r.ghUser || '') && !(l.ghUser || '')) res.ghUser = r.ghUser;
       res.updatedAt = Math.max(l.updatedAt || 0, r.updatedAt || 0, Date.now());
       return res;
@@ -825,6 +907,15 @@
     let state = createDefaultState();
     let syncTimer = null;
     let resetArmed = false;
+    let forcePushArmed = false;
+    let disconnectArmed = false;
+    let gistTokenShown = false;
+
+    // Состояние живой синхронизации GitHub (не сохраняется в JSON прогресса)
+    let gistSyncInFlight = false;
+    let gistSyncQueued = false;
+    let lastAutoPullAt = 0;
+    let syncRuntime = { phase: 'idle', text: 'Не подключено', detail: '' };
 
     function stampItem(mapKey, id) {
       if (!state.itemTimestamps) state.itemTimestamps = {};
@@ -840,6 +931,12 @@
           const old = safeStorageGet('devops_academy_2026_v1');
           if (old) state = normalizeState(JSON.parse(old));
         }
+        // Мягкий перевод на GitHub как основной способ синхронизации, если Google Диск ещё не настроен
+        if (!state.gitFirstMigrated) {
+          const gd = getGdriveCfg();
+          if (!gd.url) state.syncSub = 'gist';
+          state.gitFirstMigrated = true;
+        }
       } catch (e) {
         console.warn('Ошибка чтения хранилища:', e);
         state = createDefaultState();
@@ -848,7 +945,7 @@
 
     function saveState(skipSync) {
       try {
-        state.schemaVersion = 2;
+        state.schemaVersion = 3;
         state.updatedAt = Date.now();
         state.deviceName = detectDeviceName();
         safeStorageSet(STORE_KEY, JSON.stringify(state));
@@ -871,7 +968,7 @@
       el.className = 'toast' + (isErr ? ' err' : '');
       el.textContent = msg;
       box.appendChild(el);
-      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 3200);
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 3400);
     }
 
     function copyText(text, okMsg) {
@@ -902,6 +999,13 @@
       } catch (e) {
         toast('Не удалось скопировать — выдели текст вручную.', true);
       }
+    }
+
+    function isEditingText() {
+      const el = document.activeElement;
+      if (!el) return false;
+      const tag = (el.tagName || '').toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     }
 
     // Theme & Font
@@ -952,6 +1056,7 @@
             timerInt = null;
             if (btn) btn.textContent = '▶';
             addXp(15, 'Фокус-сессия завершена!');
+            saveState();
           }
         }, 1000);
       }
@@ -985,12 +1090,32 @@
 
     function updateSyncUi() {
       const btn = document.getElementById('ui-sync-btn');
-      if (!btn) return;
-      const gd = getGdriveCfg();
       const gs = getGistCfg();
-      if (gd.url && gd.secret && gd.auto) btn.textContent = '☁️ GDrive ✓';
-      else if (gs.token && gs.auto) btn.textContent = '☁️ Gist ✓';
-      else btn.textContent = '☁️ Синхр.';
+      const gd = getGdriveCfg();
+      if (btn) {
+        btn.classList.remove('btn-sync-ok', 'btn-sync-err', 'btn-sync-busy');
+        if (gs.token) {
+          if (syncRuntime.phase === 'busy') {
+            btn.textContent = '🔄 Git...';
+            btn.classList.add('btn-sync-busy');
+          } else if (syncRuntime.phase === 'err') {
+            btn.textContent = '⚠️ Git!';
+            btn.classList.add('btn-sync-err');
+          } else if (gs.auto !== false) {
+            btn.textContent = '🐙 Git ✓';
+            btn.classList.add('btn-sync-ok');
+          } else {
+            btn.textContent = '🐙 Git';
+          }
+        } else if (gd.url && gd.secret && gd.auto) {
+          btn.textContent = '☁️ GDrive ✓';
+          btn.classList.add('btn-sync-ok');
+        } else {
+          btn.textContent = '🐙 Синхр.';
+        }
+      }
+      const liveBox = document.getElementById('gist-live-box');
+      if (liveBox) liveBox.innerHTML = buildGistLiveStatusHtml();
     }
 
     function registerPwaManifest() {
@@ -2011,7 +2136,7 @@
     }
     function openPolyHint(id) {
       state.polyHints[id] = Math.min(3, Number(state.polyHints[id] || 0) + 1);
-      saveState(true);
+      saveState();
       renderApp();
     }
     function polyKey(e) {
@@ -2162,7 +2287,7 @@
               '<button class="btn btn-sm" onclick="showVmScript=!showVmScript;renderApp();">🐧 Проверка для Ubuntu ВМ</button>' +
             '</div>' +
             (showVmScript ? '<div class="card-soft stack-sm"><div class="between"><strong style="font-size:12px;">Команда проверки на реальном Linux:</strong><button class="btn btn-xs" onclick="copyText(' + JSON.stringify(m.lab.vmScript) + ')">📋 Копир.</button></div><pre class="code-block">' + esc(m.lab.vmScript) + '</pre></div>' : '') +
-            '<textarea id="lab-editor" class="code-ed" placeholder="Впиши решение сюда... (сохраняется автоматически)" oninput="onLabInput(\'' + m.id + '\', this.value)">' + esc(code) + '</textarea>' +
+            '<textarea id="lab-editor" class="code-ed" placeholder="Впиши решение сюда... (сохраняется автоматически и улетает в GitHub)" oninput="onLabInput(\'' + m.id + '\', this.value)">' + esc(code) + '</textarea>' +
             '<div class="tkeys" style="border-radius:10px;border:1px solid var(--border);">' +
               ['Tab', '--', '  ', '"{}"', '${}', '&&', '|'].map(function (k) {
                 return '<button class="tkey" onclick="insertEditorToken(\'' + k.replace(/'/g, "\\'") + '\',\'' + m.id + '\')">' + esc(k === '  ' ? '2 пробела' : k) + '</button>';
@@ -2198,7 +2323,7 @@
         const noteVal = state.notes[m.id] || '';
         bodyHtml =
           '<div class="stack">' +
-            '<div class="between"><span class="muted" style="font-size:12.5px;">Личный конспект по этапу в Markdown — удобно выгрузить и запушить в свой GitHub.</span><button class="btn btn-sm" onclick="exportMarkdownNotes()">⬇ Выгрузить все (.md)</button></div>' +
+            '<div class="between"><span class="muted" style="font-size:12.5px;">Личный конспект по этапу в Markdown — автоматически синхронизируется через GitHub и выгружается в .md.</span><button class="btn btn-sm" onclick="exportMarkdownNotes()">⬇ Выгрузить все (.md)</button></div>' +
             '<textarea class="code-ed" placeholder="# ' + esc(m.title) + '\n\nЗапиши своими словами главные команды и выводы..." oninput="onNoteInput(\'' + m.id + '\', this.value)">' + esc(noteVal) + '</textarea>' +
           '</div>';
       }
@@ -3436,7 +3561,7 @@
               '<div class="grid-2">' +
                 PET_PROJECTS.map(function (p) {
                   const done = p.steps.filter(function (s) { return (state.petDone || []).includes(s.id); }).length;
-                  return '<div class="pet-card ' + (p.id === activePet.id ? 'active' : '') + '" onclick="state.activePet=\'' + p.id + '\';saveState();renderApp();">' +
+                  return '<div class="pet-card ' + (p.id === activePet.id ? 'active' : '') + '" onclick="state.activePet=\'' + p.id + '\';saveState(true);renderApp();">' +
                     '<div class="between"><span class="badge ' + p.badge + '">' + esc(p.tag) + '</span><span class="mono" style="font-size:11.5px;font-weight:700;">' + done + '/' + p.steps.length + '</span></div>' +
                     '<strong style="font-size:14px;">' + esc(p.name) + '</strong>' +
                     '<span class="muted" style="font-size:11.5px;">' + esc(p.summary) + '</span>' +
@@ -3577,16 +3702,26 @@
     }
 
     // =========================================================================
-    // 13. ЦЕНТР СИНХРОНИЗАЦИИ (GOOGLE ДИСК, GITHUB GIST, КОД ПЕРЕНОСА, PWA)
+    // 13. ЦЕНТР СИНХРОНИЗАЦИИ: GITHUB GIST (ОСНОВНОЙ), КОД/JSON, PWA, GOOGLE ДИСК
     // =========================================================================
     function getGdriveCfg() {
       try { return JSON.parse(safeStorageGet(GDRIVE_SYNC_KEY) || '{}'); } catch (e) { return {}; }
     }
     function saveGdriveCfg(cfg) { safeStorageSet(GDRIVE_SYNC_KEY, JSON.stringify(cfg)); updateSyncUi(); }
+
     function getGistCfg() {
-      try { return JSON.parse(safeStorageGet(GIST_SYNC_KEY) || '{}'); } catch (e) { return {}; }
+      try {
+        const raw = JSON.parse(safeStorageGet(GIST_SYNC_KEY) || '{}');
+        if (raw && typeof raw === 'object' && raw.auto === undefined) raw.auto = true;
+        return raw || { auto: true };
+      } catch (e) {
+        return { auto: true };
+      }
     }
-    function saveGistCfg(cfg) { safeStorageSet(GIST_SYNC_KEY, JSON.stringify(cfg)); updateSyncUi(); }
+    function saveGistCfg(cfg) {
+      safeStorageSet(GIST_SYNC_KEY, JSON.stringify(cfg));
+      updateSyncUi();
+    }
 
     function getSnaps() {
       try { return JSON.parse(safeStorageGet(SNAPS_KEY) || '[]'); } catch (e) { return []; }
@@ -3604,6 +3739,359 @@
       updateTopBar();
       renderApp();
       toast('Снимок восстановлен!');
+    }
+
+    function setSyncStatus(phase, text, detail) {
+      syncRuntime = { phase: phase, text: text, detail: detail || '' };
+      updateSyncUi();
+    }
+
+    function buildGistLiveStatusHtml() {
+      const cfg = getGistCfg();
+      const badgeCls = syncRuntime.phase === 'ok' ? 'badge-emerald' :
+        (syncRuntime.phase === 'err' ? 'badge-rose' :
+        (syncRuntime.phase === 'busy' ? 'badge-sky' : (cfg.token ? 'badge-sky' : 'badge-amber')));
+      const statusText = cfg.token ? syncRuntime.text : 'Токен не указан';
+      const lastStr = cfg.lastSync ? new Date(cfg.lastSync).toLocaleString('ru-RU') : 'ещё не было';
+      const devStr = cfg.lastDevice ? ' · ' + esc(cfg.lastDevice) : '';
+      return '<div class="card-soft stack-sm" style="border-color:' + (syncRuntime.phase === 'err' ? 'var(--rose)' : (cfg.token && syncRuntime.phase === 'ok' ? 'var(--emerald)' : 'var(--border)')) + ';">' +
+        '<div class="between">' +
+          '<div class="row"><span class="badge ' + badgeCls + '">' + esc(statusText) + '</span><span class="badge">Это устройство: ' + esc(detectDeviceName()) + '</span></div>' +
+          (cfg.gistId ? '<a class="btn btn-xs" href="https://gist.github.com/' + esc(cfg.gistId) + '/revisions" target="_blank" rel="noopener">📜 История Git ↗</a>' : '') +
+        '</div>' +
+        '<div class="muted" style="font-size:11.5px;">Последняя синхронизация: <strong>' + esc(lastStr) + '</strong>' + devStr + (syncRuntime.detail ? ' · ' + esc(syncRuntime.detail) : '') + '</div>' +
+      '</div>';
+    }
+
+    function ghHeaders(token, hasJsonBody) {
+      const h = {
+        'Authorization': 'Bearer ' + token,
+        'Accept': 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28'
+      };
+      if (hasJsonBody) h['Content-Type'] = 'application/json';
+      return h;
+    }
+
+    function humanizeGhError(status, errMsg) {
+      if (status === 401) return '401: Токен неверный или истёк — создай новый в GitHub Settings.';
+      if (status === 403) return '403: Не хватает прав Gists (Read & write) или сработал лимит GitHub API.';
+      if (status === 404) return '404: Gist не найден — очисти поле Gist ID, чтобы найти или создать заново.';
+      return (status ? status + ': ' : '') + (errMsg || 'Нет связи с api.github.com (проверь интернет или доступ к GitHub с рабочего ПК).');
+    }
+
+    function findAcademyGist(token) {
+      return fetch('https://api.github.com/gists?per_page=100', {
+        method: 'GET',
+        headers: ghHeaders(token, false),
+        cache: 'no-store'
+      }).then(function (r) {
+        if (!r.ok) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            throw { status: r.status, message: j.message || '' };
+          });
+        }
+        return r.json();
+      }).then(function (list) {
+        if (!Array.isArray(list)) return null;
+        const found = list.find(function (g) {
+          return g && g.files && Object.prototype.hasOwnProperty.call(g.files, GIST_FILE_NAME);
+        });
+        return found ? found.id : null;
+      });
+    }
+
+    function fetchGistContent(token, gistId) {
+      return fetch('https://api.github.com/gists/' + encodeURIComponent(gistId), {
+        method: 'GET',
+        headers: ghHeaders(token, false),
+        cache: 'no-store'
+      }).then(function (r) {
+        if (!r.ok) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            throw { status: r.status, message: j.message || '' };
+          });
+        }
+        return r.json();
+      }).then(function (gist) {
+        const f = gist && gist.files && gist.files[GIST_FILE_NAME];
+        if (!f) throw { status: 0, message: 'В этом Gist нет файла ' + GIST_FILE_NAME };
+        if (f.truncated && f.raw_url) {
+          return fetch(f.raw_url, { headers: { 'Authorization': 'Bearer ' + token }, cache: 'no-store' })
+            .then(function (rr) { return rr.text(); })
+            .then(function (txt) { return { gist: gist, content: txt }; });
+        }
+        return { gist: gist, content: f.content || '{}' };
+      });
+    }
+
+    function createAcademyGist(token, payloadObj) {
+      return fetch('https://api.github.com/gists', {
+        method: 'POST',
+        headers: ghHeaders(token, true),
+        body: JSON.stringify({
+          description: GIST_DESCRIPTION,
+          public: false,
+          files: (function () {
+            const o = {};
+            o[GIST_FILE_NAME] = { content: JSON.stringify(payloadObj, null, 2) };
+            return o;
+          })()
+        })
+      }).then(function (r) {
+        if (!r.ok) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            throw { status: r.status, message: j.message || '' };
+          });
+        }
+        return r.json();
+      });
+    }
+
+    function patchAcademyGist(token, gistId, payloadObj) {
+      return fetch('https://api.github.com/gists/' + encodeURIComponent(gistId), {
+        method: 'PATCH',
+        headers: ghHeaders(token, true),
+        body: JSON.stringify({
+          description: GIST_DESCRIPTION,
+          files: (function () {
+            const o = {};
+            o[GIST_FILE_NAME] = { content: JSON.stringify(payloadObj, null, 2) };
+            return o;
+          })()
+        })
+      }).then(function (r) {
+        if (!r.ok) {
+          return r.json().catch(function () { return {}; }).then(function (j) {
+            throw { status: r.status, message: j.message || '' };
+          });
+        }
+        return r.json();
+      });
+    }
+
+    function applyMergedStateFromRemote(merged, remoteDev, silent) {
+      if (hasMeaningfulProgress(state)) saveSnapshot('До автослияния с GitHub');
+      state = merged;
+      saveState(true);
+      updateTopBar();
+      const canRedraw = !silent || !isEditingText();
+      if (canRedraw) renderApp();
+      if (!silent || remoteDev !== detectDeviceName()) {
+        toast('Прогресс обновлён из GitHub' + (remoteDev ? ' (' + remoteDev + ')' : '') + '!');
+      }
+    }
+
+    // Единый безопасный движок синхронизации: Pull -> Smart Merge -> Push (при изменениях)
+    function syncWithGist(mode, opts) {
+      const options = opts || {};
+      const silent = !!options.silent;
+      const cfg = getGistCfg();
+      if (!cfg.token) {
+        if (!silent) toast('Сначала вставь GitHub Personal Access Token.', true);
+        return;
+      }
+      if (!navigator.onLine) {
+        setSyncStatus('err', 'Офлайн', 'Локально сохранено — отправится при появлении сети');
+        if (!silent) toast('Нет интернета — прогресс сохранён локально.', true);
+        return;
+      }
+      if (gistSyncInFlight) {
+        gistSyncQueued = true;
+        return;
+      }
+      gistSyncInFlight = true;
+      setSyncStatus('busy', 'Синхронизация...', mode === 'pull' ? 'Загрузка из GitHub' : 'Pull → Merge → Push');
+
+      const finish = function () {
+        gistSyncInFlight = false;
+        if (gistSyncQueued) {
+          gistSyncQueued = false;
+          setTimeout(function () { syncWithGist('sync', { silent: true }); }, 400);
+        }
+      };
+
+      const ensureGistId = cfg.gistId
+        ? Promise.resolve(cfg.gistId)
+        : findAcademyGist(cfg.token).then(function (foundId) {
+            if (foundId) {
+              cfg.gistId = foundId;
+              saveGistCfg(cfg);
+            }
+            return foundId;
+          });
+
+      ensureGistId.then(function (gid) {
+        if (!gid) {
+          if (mode === 'pull') {
+            setSyncStatus('idle', 'Gist не найден', 'Нажми «Синхронизировать», чтобы создать приватный Gist');
+            if (!silent) toast('Существующий Gist не найден. Нажми «Синхронизировать сейчас», чтобы создать новый.', true);
+            return;
+          }
+          // Создаём новый приватный Gist
+          return createAcademyGist(cfg.token, state).then(function (created) {
+            cfg.gistId = created.id;
+            cfg.lastSync = Date.now();
+            cfg.lastDevice = detectDeviceName();
+            saveGistCfg(cfg);
+            setSyncStatus('ok', 'Создан и синхронно', 'Приватный Gist готов');
+            if (!silent) { toast('Создан приватный GitHub Gist! Прогресс сохранён.'); renderApp(); }
+          });
+        }
+
+        if (mode === 'forcePush') {
+          return patchAcademyGist(cfg.token, gid, state).then(function () {
+            cfg.lastSync = Date.now();
+            cfg.lastDevice = detectDeviceName();
+            saveGistCfg(cfg);
+            setSyncStatus('ok', 'Облако перезаписано', 'Отправлено текущее состояние');
+            if (!silent) { toast('GitHub Gist перезаписан локальными данными.'); renderApp(); }
+          });
+        }
+
+        return fetchGistContent(cfg.token, gid).then(function (res) {
+          let remoteObj = null;
+          try {
+            remoteObj = JSON.parse(res.content || '{}');
+          } catch (e) {
+            if (mode === 'pull') throw { status: 0, message: 'В файле Gist повреждён JSON.' };
+            remoteObj = {};
+          }
+          const remoteDev = (remoteObj && remoteObj.deviceName) || '';
+          const localSig = progressSignature(state);
+          const remoteSig = progressSignature(remoteObj);
+          const merged = smartMerge(state, remoteObj);
+          const mergedSig = progressSignature(merged);
+          const localChanged = mergedSig !== localSig;
+          const remoteChanged = mergedSig !== remoteSig;
+
+          if (localChanged) {
+            applyMergedStateFromRemote(merged, remoteDev, silent);
+          }
+
+          if (mode === 'pull' || !remoteChanged) {
+            cfg.gistId = gid;
+            cfg.lastSync = Date.now();
+            cfg.lastDevice = localChanged ? (remoteDev || detectDeviceName()) : (remoteDev || cfg.lastDevice || detectDeviceName());
+            saveGistCfg(cfg);
+            setSyncStatus('ok', 'Синхронизировано', localChanged ? 'Подтянуты изменения' : 'Все устройства актуальны');
+            if (!silent && !localChanged) toast('Всё уже синхронно — новых изменений в GitHub нет.');
+            return;
+          }
+
+          return patchAcademyGist(cfg.token, gid, merged).then(function () {
+            cfg.gistId = gid;
+            cfg.lastSync = Date.now();
+            cfg.lastDevice = detectDeviceName();
+            saveGistCfg(cfg);
+            setSyncStatus('ok', 'Сохранено в Git', localChanged ? 'Объединено и отправлено' : 'Изменения отправлены');
+            if (!silent) { toast('Синхронизировано с приватным GitHub Gist!'); renderApp(); }
+          });
+        });
+      }).catch(function (err) {
+        const msg = humanizeGhError(err && err.status, err && err.message);
+        setSyncStatus('err', 'Ошибка Git', msg);
+        if (!silent) toast(msg, true);
+      }).then(finish, finish);
+    }
+
+    function autoFindGistAction() {
+      const cfg = getGistCfg();
+      if (!cfg.token) { toast('Сначала вставь GitHub Token.', true); return; }
+      setSyncStatus('busy', 'Поиск Gist...', '');
+      findAcademyGist(cfg.token).then(function (id) {
+        if (id) {
+          cfg.gistId = id;
+          saveGistCfg(cfg);
+          toast('Найден Gist: ' + id + '! Запускаю слияние...');
+          renderApp();
+          syncWithGist('sync', { silent: false });
+        } else {
+          setSyncStatus('idle', 'Gist не найден', 'Будет создан при синхронизации');
+          toast('Файл ' + GIST_FILE_NAME + ' среди твоих Gist не найден — нажми «Синхронизировать», чтобы создать.', true);
+        }
+      }).catch(function (err) {
+        const msg = humanizeGhError(err && err.status, err && err.message);
+        setSyncStatus('err', 'Ошибка Git', msg);
+        toast(msg, true);
+      });
+    }
+
+    function forcePushGistAction() {
+      if (!forcePushArmed) {
+        forcePushArmed = true;
+        renderApp();
+        setTimeout(function () { forcePushArmed = false; }, 5000);
+        return;
+      }
+      forcePushArmed = false;
+      syncWithGist('forcePush', { silent: false });
+    }
+
+    function disconnectGistDevice() {
+      if (!disconnectArmed) {
+        disconnectArmed = true;
+        renderApp();
+        setTimeout(function () { disconnectArmed = false; }, 5000);
+        return;
+      }
+      disconnectArmed = false;
+      safeStorageRemove(GIST_SYNC_KEY);
+      setSyncStatus('idle', 'Устройство отключено', 'Токен удалён из этого браузера');
+      renderApp();
+      toast('GitHub-токен удалён только с этого устройства. Прогресс в Gist остался в безопасности!');
+    }
+
+    function buildGistSetupCode() {
+      const cfg = getGistCfg();
+      if (!cfg.token) return '';
+      try {
+        return 'DVPSGIT:' + encodeUtf8Base64(JSON.stringify({ token: cfg.token, gistId: cfg.gistId || '' }));
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function applyGistSetupCode(raw) {
+      try {
+        const cleaned = String(raw || '').trim();
+        if (!cleaned) { toast('Вставь код DVPSGIT:...', true); return; }
+        const b64 = cleaned.replace(/^DVPSGIT:/, '');
+        const obj = JSON.parse(decodeUtf8Base64(b64));
+        if (!obj || !obj.token) throw new Error('empty');
+        saveGistCfg({ token: String(obj.token).trim(), gistId: String(obj.gistId || '').trim(), auto: true, lastSync: 0, lastDevice: '' });
+        const inp = document.getElementById('gist-setup-in');
+        if (inp) inp.value = '';
+        renderApp();
+        toast('Доступ GitHub добавлен! Подтягиваю прогресс...');
+        syncWithGist('sync', { silent: false });
+      } catch (e) {
+        toast('Некорректный код подключения DVPSGIT.', true);
+      }
+    }
+
+    function scheduleAutoSync() {
+      if (syncTimer) clearTimeout(syncTimer);
+      syncTimer = setTimeout(function () {
+        const gs = getGistCfg();
+        if (gs.token && gs.auto !== false) {
+          syncWithGist('sync', { silent: true });
+          return;
+        }
+        const gd = getGdriveCfg();
+        if (gd.url && gd.secret && gd.auto) {
+          pushGdrive(true);
+        }
+      }, 3000);
+    }
+
+    function maybeAutoPull(reason) {
+      const gs = getGistCfg();
+      if (!gs.token || gs.auto === false) return;
+      const now = Date.now();
+      if (reason !== 'startup' && now - lastAutoPullAt < 25000) return;
+      lastAutoPullAt = now;
+      syncWithGist('pull', { silent: true });
     }
 
     function genSecretKey() {
@@ -3652,16 +4140,6 @@
       ].join('\n');
     }
 
-    function scheduleAutoSync() {
-      if (syncTimer) clearTimeout(syncTimer);
-      syncTimer = setTimeout(function () {
-        const gd = getGdriveCfg();
-        if (gd.url && gd.secret && gd.auto) { pushGdrive(true); return; }
-        const gs = getGistCfg();
-        if (gs.token && gs.auto) pushGist(true);
-      }, 3000);
-    }
-
     function pushGdrive(silent) {
       const cfg = getGdriveCfg();
       if (!cfg.url || !cfg.secret) { if (!silent) toast('Укажи URL (/exec) и секретный ключ.', true); return; }
@@ -3706,56 +4184,6 @@
         });
     }
 
-    function pushGist(silent) {
-      const cfg = getGistCfg();
-      if (!cfg.token) { if (!silent) toast('Введи GitHub Personal Access Token (scope: gist).', true); return; }
-      const method = cfg.gistId ? 'PATCH' : 'POST';
-      const url = 'https://api.github.com/gists' + (cfg.gistId ? '/' + cfg.gistId : '');
-      const payload = {
-        description: 'DevOps Старт 2026 — прогресс',
-        public: false,
-        files: { 'devops_academy_progress.json': { content: JSON.stringify(state, null, 2) } }
-      };
-      fetch(url, {
-        method: method,
-        headers: { 'Authorization': 'token ' + cfg.token, 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      }).then(function (r) { return r.json(); }).then(function (d) {
-        if (d && d.id) {
-          cfg.gistId = d.id;
-          cfg.lastSync = Date.now();
-          saveGistCfg(cfg);
-          if (!silent) { toast('Сохранено в приватный GitHub Gist!'); renderApp(); }
-        } else {
-          if (!silent) toast('Ошибка GitHub API: проверь токен.', true);
-        }
-      }).catch(function () {
-        if (!silent) toast('Сетевая ошибка при обращении к GitHub Gist.', true);
-      });
-    }
-
-    function pullGist() {
-      const cfg = getGistCfg();
-      if (!cfg.token || !cfg.gistId) { toast('Нужны Token и Gist ID.', true); return; }
-      fetch('https://api.github.com/gists/' + cfg.gistId, {
-        headers: { 'Authorization': 'token ' + cfg.token }
-      }).then(function (r) { return r.json(); }).then(function (d) {
-        const f = d && d.files && d.files['devops_academy_progress.json'];
-        if (f && f.content) {
-          saveSnapshot('До объединения с Gist');
-          state = smartMerge(state, JSON.parse(f.content));
-          saveState(true);
-          updateTopBar();
-          renderApp();
-          toast('Объединено с GitHub Gist!');
-        } else {
-          toast('Файл прогресса не найден в Gist.', true);
-        }
-      }).catch(function () {
-        toast('Не удалось загрузить Gist.', true);
-      });
-    }
-
     function encodeUtf8Base64(str) {
       const bytes = new TextEncoder().encode(str);
       let bin = '';
@@ -3787,52 +4215,69 @@
     }
 
     function renderSync(root) {
-      const sub = state.syncSub || 'gdrive';
-      const gd = getGdriveCfg();
+      const sub = state.syncSub || 'gist';
       const gs = getGistCfg();
+      const gd = getGdriveCfg();
       if (!gd.secret) { gd.secret = genSecretKey(); saveGdriveCfg(gd); }
       const gsCode = buildAppsScriptCode(gd.secret);
       const snaps = getSnaps();
 
       let body = '';
-      if (sub === 'gdrive') {
+      if (sub === 'gist') {
+        const setupCode = buildGistSetupCode();
         body =
           '<div class="grid-2" style="align-items:start;">' +
             '<div class="card stack-sm">' +
-              '<h3 style="font-size:15.5px;font-weight:800;">📁 Синхронизация через Google Диск</h3>' +
-              '<p class="muted" style="font-size:12px;">Твой личный файл <code>devops_academy_progress.json</code> на Диске. Без платных серверов и GitHub!</p>' +
-              '<label style="font-size:12px;">URL веб-приложения Apps Script (заканчивается на <code>/exec</code>)</label>' +
-              '<input type="url" placeholder="https://script.google.com/macros/s/.../exec" value="' + esc(gd.url || '') + '" oninput="const c=getGdriveCfg();c.url=this.value.trim();saveGdriveCfg(c);" />' +
-              '<label style="font-size:12px;">Секретный ключ доступа</label>' +
-              '<div class="row"><input type="text" style="flex:1;" value="' + esc(gd.secret || '') + '" oninput="const c=getGdriveCfg();c.secret=this.value.trim();saveGdriveCfg(c);" /><button class="btn btn-sm" onclick="const c=getGdriveCfg();c.secret=genSecretKey();saveGdriveCfg(c);renderApp();">🎲 Новый</button></div>' +
-              '<label class="row" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" style="width:auto;" ' + (gd.auto ? 'checked' : '') + ' onchange="const c=getGdriveCfg();c.auto=this.checked;saveGdriveCfg(c);" /> Авто-синхронизация (3 сек после изменений)</label>' +
+              '<div class="between"><h3 style="font-size:15.5px;font-weight:800;">🐙 Автосинхронизация через GitHub (Git)</h3><span class="badge badge-emerald">Рекомендуется</span></div>' +
+              '<p class="muted" style="font-size:12px;">Весь прогресс хранится в твоём <strong>приватном GitHub Gist</strong> (это скрытый Git-репозиторий с историей ревизий). Платформа сама делает <strong>Pull при входе</strong> и безопасный <strong>Pull → Merge → Push</strong> через 3 сек после правок.</p>' +
+              '<div id="gist-live-box">' + buildGistLiveStatusHtml() + '</div>' +
+              '<label style="font-size:12px;">GitHub Personal Access Token</label>' +
               '<div class="row">' +
-                '<button class="btn btn-primary" onclick="pushGdrive(false)">⬆ Отправить</button>' +
-                '<button class="btn btn-emerald" onclick="pullGdrive()">⬇ Загрузить (Merge)</button>' +
+                '<input id="gist-token-in" style="flex:1;" type="' + (gistTokenShown ? 'text' : 'password') + '" placeholder="github_pat_... или ghp_..." value="' + esc(gs.token || '') + '" oninput="const c=getGistCfg();c.token=this.value.trim();saveGistCfg(c);" />' +
+                '<button class="btn btn-sm" onclick="gistTokenShown=!gistTokenShown;renderApp();" title="Показать/скрыть">' + (gistTokenShown ? '🙈' : '👁') + '</button>' +
               '</div>' +
-              (gd.lastSync ? '<div class="muted" style="font-size:11.5px;">Последний обмен: ' + new Date(gd.lastSync).toLocaleString('ru-RU') + '</div>' : '') +
+              '<label style="font-size:12px;">Gist ID <span class="muted">(можно оставить пустым — найдётся или создастся сам!)</span></label>' +
+              '<div class="row">' +
+                '<input id="gist-id-in" style="flex:1;" type="text" placeholder="Автопоиск по файлу ' + GIST_FILE_NAME + '" value="' + esc(gs.gistId || '') + '" oninput="const c=getGistCfg();c.gistId=this.value.trim();saveGistCfg(c);" />' +
+                '<button class="btn btn-sm" onclick="autoFindGistAction()">🔍 Найти</button>' +
+              '</div>' +
+              '<label class="row" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" style="width:auto;" ' + (gs.auto !== false ? 'checked' : '') + ' onchange="const c=getGistCfg();c.auto=this.checked;saveGistCfg(c);" /> Авто-синхронизация (при открытии, возврате и через 3 сек после правок)</label>' +
+              '<div class="row">' +
+                '<button class="btn btn-primary" onclick="syncWithGist(\'sync\',{silent:false})">🔄 Синхронизировать (Merge)</button>' +
+                '<button class="btn btn-sm" onclick="forcePushGistAction()">' + (forcePushArmed ? '⚠️ Точно перезаписать облако?' : '⬆ Перезаписать облако') + '</button>' +
+                (gs.token ? '<button class="btn btn-sm btn-rose" onclick="disconnectGistDevice()">' + (disconnectArmed ? '⚠️ Точно отключить этот ПК?' : '🔌 Отключить это устройство') + '</button>' : '') +
+              '</div>' +
             '</div>' +
-            '<div class="card stack-sm">' +
-              '<div class="between"><strong style="font-size:13.5px;">Код для script.google.com (Code.gs)</strong><button class="btn btn-sm btn-emerald" onclick="copyText(document.getElementById(\'gas-pre\').textContent,\'Apps Script скопирован!\')">📋 Копировать</button></div>' +
-              '<pre id="gas-pre" class="code-block" style="max-height:260px;">' + esc(gsCode) + '</pre>' +
-              '<p class="muted" style="font-size:11.5px;">Настройка: script.google.com → Новый проект → вставь код → Развернуть → Веб-приложение → Доступ: <strong>Все</strong> → скопируй ссылку <code>/exec</code>.</p>' +
+            '<div class="stack">' +
+              '<div class="card stack-sm">' +
+                '<h3 style="font-size:15px;font-weight:800;">⚡ Быстрое подключение телефона и рабочего ПК</h3>' +
+                '<p class="muted" style="font-size:12px;">Настроив один раз дома, скопируй код подключения, отправь себе в «Избранное» Telegram и вставь на телефоне и рабочем ПК. <strong>После вставки удали сообщение из чата!</strong></p>' +
+                (setupCode
+                  ? '<div class="row"><button class="btn btn-sm btn-emerald" onclick="copyText(' + JSON.stringify(setupCode) + ',\'Код DVPSGIT скопирован! После настройки удали его из чата.\')">📋 Скопировать код подключения (DVPSGIT)</button></div>'
+                  : '<div class="muted" style="font-size:12px;">Сначала введи токен слева, чтобы получить код для других устройств.</div>') +
+                '<div class="row">' +
+                  '<input id="gist-setup-in" style="flex:1;" type="password" placeholder="Вставь код DVPSGIT:... на новом устройстве" />' +
+                  '<button class="btn btn-sm btn-primary" onclick="applyGistSetupCode(document.getElementById(\'gist-setup-in\').value)">⚡ Подключить</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="card stack-sm">' +
+                '<h3 style="font-size:15px;font-weight:800;">🔑 Как получить токен на GitHub (1 минута)</h3>' +
+                '<ol style="margin-left:18px;font-size:12px;" class="muted">' +
+                  '<li>GitHub → <strong>Settings → Developer settings → Personal access tokens</strong>.</li>' +
+                  '<li>Рекомендуется: <strong>Fine-grained tokens → Generate new token</strong> → выбери срок (например, 90 дней) → <strong>Account permissions → Gists: Read and write</strong> → скопируй <code>github_pat_...</code>.</li>' +
+                  '<li>Альтернатива: <strong>Tokens (classic) → Generate new token</strong> → одна галочка <strong><code>gist</code></strong> → скопируй <code>ghp_...</code>.</li>' +
+                '</ol>' +
+                '<div class="card-soft" style="font-size:11.5px;"><strong>Два уровня Git:</strong> код самого сайта (<code>index.html</code>) обновляется через твой репозиторий + <strong>GitHub Pages</strong>, а прогресс обучения — автоматически через этот приватный <strong>Gist</strong> (его даже можно клонировать командой <code>git clone https://gist.github.com/&lt;ID&gt;.git</code>).</div>' +
+                '<div class="muted" style="font-size:11.5px;"><strong>Для рабочего ПК:</strong> на общем компьютере нажимай «Отключить это устройство» после занятия или используй отдельный токен, который легко отозвать в GitHub Settings.</div>' +
+              '</div>' +
             '</div>' +
-          '</div>';
-      } else if (sub === 'gist') {
-        body =
-          '<div class="card stack-sm" style="max-width:680px;">' +
-            '<h3 style="font-size:15.5px;font-weight:800;">🐙 Синхронизация через приватный GitHub Gist</h3>' +
-            '<input type="password" placeholder="Personal Access Token (classic, scope: gist)" value="' + esc(gs.token || '') + '" oninput="const c=getGistCfg();c.token=this.value.trim();saveGistCfg(c);" />' +
-            '<input type="text" placeholder="Gist ID (заполнится автоматически при первой отправке)" value="' + esc(gs.gistId || '') + '" oninput="const c=getGistCfg();c.gistId=this.value.trim();saveGistCfg(c);" />' +
-            '<label class="row" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" style="width:auto;" ' + (gs.auto ? 'checked' : '') + ' onchange="const c=getGistCfg();c.auto=this.checked;saveGistCfg(c);" /> Авто-синхронизация</label>' +
-            '<div class="row"><button class="btn btn-primary" onclick="pushGist(false)">⬆ Сохранить в Gist</button><button class="btn btn-emerald" onclick="pullGist()">⬇ Загрузить (Merge)</button></div>' +
           '</div>';
       } else if (sub === 'code') {
         const tCode = buildTransferCode();
         body =
           '<div class="grid-2" style="align-items:start;">' +
             '<div class="card stack-sm">' +
-              '<h3 style="font-size:15.5px;font-weight:800;">📲 Код переноса и файлы</h3>' +
+              '<h3 style="font-size:15.5px;font-weight:800;">📲 Код переноса и файлы (офлайн-запас)</h3>' +
               '<div class="row"><button class="btn btn-sm btn-emerald" onclick="copyText(' + JSON.stringify(tCode) + ',\'Код переноса скопирован!\')">📋 Скопировать код (для Telegram)</button><button class="btn btn-sm" onclick="exportJsonBackup()">⬇ Бэкап .json</button><button class="btn btn-sm" onclick="exportMarkdownNotes()">⬇ Конспекты .md</button></div>' +
               '<textarea id="imp-code" style="min-height:90px;" placeholder="Вставь сюда код DVPS26:... с другого устройства"></textarea>' +
               '<div class="row"><button class="btn btn-sm btn-primary" onclick="applyTransferCode(document.getElementById(\'imp-code\').value)">⬇ Объединить код</button><label class="btn btn-sm" style="cursor:pointer;">📂 Импорт .json<input type="file" accept=".json" style="display:none;" onchange="importJsonFile(event)" /></label></div>' +
@@ -3845,7 +4290,7 @@
               '<button class="btn btn-sm btn-rose" style="margin-top:8px;" onclick="safeResetAll()">' + (resetArmed ? '⚠️ Точно удалить всё? Нажми ещё раз' : '🗑 Сбросить локальный прогресс') + '</button>' +
             '</div>' +
           '</div>';
-      } else {
+      } else if (sub === 'pwa') {
         body =
           '<div class="stack">' +
             '<div class="grid-2">' +
@@ -3853,16 +4298,15 @@
                 '<h3 style="font-size:15px;font-weight:800;">Установка на телефон как приложение (PWA)</h3>' +
                 '<p class="muted" style="font-size:12.5px;"><strong>iPhone (Safari):</strong> Поделиться → «На экран Домой».</p>' +
                 '<p class="muted" style="font-size:12.5px;"><strong>Android (Chrome):</strong> Меню (⋮) → «Добавить на главный экран».</p>' +
-                '<p class="muted" style="font-size:12px;">Для сохранения <code>localStorage</code> и синхронизации открывай файл по чистой HTTPS-ссылке (не через <code>iframe</code> в Google Sites!).</p>' +
+                '<p class="muted" style="font-size:12px;">Открывай прямую HTTPS-ссылку <strong>GitHub Pages</strong> (не через <code>iframe</code> в Google Sites!).</p>' +
               '</div>' +
               '<div class="card stack-sm">' +
-                '<h3 style="font-size:15px;font-weight:800;">Где бесплатно разместить один HTML</h3>' +
+                '<h3 style="font-size:15px;font-weight:800;">Единая схема: Дом + Работа + Телефон через Git</h3>' +
                 '<ul style="margin-left:18px;font-size:12.5px;" class="muted">' +
-                  '<li><strong>GitHub Pages</strong> — лучший вариант (+ ссылка в портфолио).</li>' +
-                  '<li><strong>Netlify Drop</strong> — перетащить <code>index.html</code> мышкой без Git.</li>' +
-                  '<li><strong>Cloudflare Pages</strong> — Direct Upload с запасом по трафику.</li>' +
+                  '<li><strong>GitHub Repo + Pages:</strong> хранит <code>index.html</code> — обновления через GitHub Desktop / VS Code / <code>git push</code> за 1–2 минуты видны везде.</li>' +
+                  '<li><strong>Приватный GitHub Gist:</strong> автоматически синхронизирует весь прогресс между тремя устройствами.</li>' +
+                  '<li><strong>Если на работе закрыт github.com:</strong> сайт продолжит работать локально, а при возврате сети или через код <code>DVPS26</code> всё догонится.</li>' +
                 '</ul>' +
-                '<p class="muted" style="font-size:11.5px;"><strong>Почему не sites.google.com:</strong> песочница <code>iframe</code> сбрасывает <code>localStorage</code>, ломает нижнее меню и PWA.</p>' +
               '</div>' +
             '</div>' +
             '<div class="card stack-sm">' +
@@ -3872,12 +4316,34 @@
                 '<span class="badge ' + (!isInIframe() ? 'badge-emerald' : 'badge-rose') + '">' + (isInIframe() ? '⚠️ Внутри iframe' : '✅ Прямое окно') + '</span>' +
                 '<span class="badge ' + (storageAvailable ? 'badge-emerald' : 'badge-rose') + '">' + (storageAvailable ? '✅ localStorage OK' : '⚠️ localStorage заблокирован') + '</span>' +
                 '<span class="badge ' + (navigator.onLine ? 'badge-emerald' : 'badge-amber') + '">' + (navigator.onLine ? '✅ Онлайн' : '⚠️ Офлайн') + '</span>' +
+                '<span class="badge ' + (gs.token ? 'badge-emerald' : 'badge-amber') + '">' + (gs.token ? '🐙 GitHub токен задан' : '🐙 GitHub не подключён') + '</span>' +
               '</div>' +
               '<ul style="margin-left:18px;font-size:12px;" class="muted">' +
-                '<li>Если видишь <strong>404</strong> — переименуй файл в <code>index.html</code> и открывай ссылку <code>github.io</code> / <code>netlify.app</code> / <code>pages.dev</code>.</li>' +
+                '<li>Если видишь <strong>404</strong> — файл в репозитории должен называться строго <code>index.html</code>, а ссылка иметь вид <code>https://ник.github.io/репо/</code>.</li>' +
                 '<li>Если открываешь из <strong>Telegram / VK</strong> — нажми ⋮ → «Открыть в Chrome / Safari».</li>' +
-                '<li>Если на <strong>script.google.com</strong> ошибка доступа — проверь, что опубликована ссылка <code>/exec</code> (не <code>/dev</code>) и активен один Google-аккаунт.</li>' +
               '</ul>' +
+            '</div>' +
+          '</div>';
+      } else {
+        body =
+          '<div class="grid-2" style="align-items:start;">' +
+            '<div class="card stack-sm">' +
+              '<div class="between"><h3 style="font-size:15.5px;font-weight:800;">📁 Резервный вариант: Google Диск</h3><span class="badge">Опционально</span></div>' +
+              '<p class="muted" style="font-size:12px;">Для связки телефон + работа + дом лучше использовать вкладку <strong>🐙 GitHub (Авто)</strong>, а Google Диск оставить как запасной вариант.</p>' +
+              '<label style="font-size:12px;">URL веб-приложения Apps Script (заканчивается на <code>/exec</code>)</label>' +
+              '<input type="url" placeholder="https://script.google.com/macros/s/.../exec" value="' + esc(gd.url || '') + '" oninput="const c=getGdriveCfg();c.url=this.value.trim();saveGdriveCfg(c);" />' +
+              '<label style="font-size:12px;">Секретный ключ доступа</label>' +
+              '<div class="row"><input type="text" style="flex:1;" value="' + esc(gd.secret || '') + '" oninput="const c=getGdriveCfg();c.secret=this.value.trim();saveGdriveCfg(c);" /><button class="btn btn-sm" onclick="const c=getGdriveCfg();c.secret=genSecretKey();saveGdriveCfg(c);renderApp();">🎲 Новый</button></div>' +
+              '<label class="row" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" style="width:auto;" ' + (gd.auto ? 'checked' : '') + ' onchange="const c=getGdriveCfg();c.auto=this.checked;saveGdriveCfg(c);" /> Авто-отправка (3 сек после изменений)</label>' +
+              '<div class="row">' +
+                '<button class="btn btn-primary" onclick="pushGdrive(false)">⬆ Отправить</button>' +
+                '<button class="btn btn-emerald" onclick="pullGdrive()">⬇ Загрузить (Merge)</button>' +
+              '</div>' +
+              (gd.lastSync ? '<div class="muted" style="font-size:11.5px;">Последний обмен: ' + new Date(gd.lastSync).toLocaleString('ru-RU') + '</div>' : '') +
+            '</div>' +
+            '<div class="card stack-sm">' +
+              '<div class="between"><strong style="font-size:13.5px;">Код для script.google.com (Code.gs)</strong><button class="btn btn-sm btn-emerald" onclick="copyText(document.getElementById(\'gas-pre\').textContent,\'Apps Script скопирован!\')">📋 Копировать</button></div>' +
+              '<pre id="gas-pre" class="code-block" style="max-height:260px;">' + esc(gsCode) + '</pre>' +
             '</div>' +
           '</div>';
       }
@@ -3885,7 +4351,7 @@
       root.innerHTML =
         '<div class="stack">' +
           '<div class="row">' +
-            [['gdrive', '📁 Google Диск'], ['gist', '🐙 GitHub Gist'], ['code', '📲 Код / JSON'], ['pwa', '🏠 На телефон и хостинг']].map(function (t) {
+            [['gist', '🐙 GitHub (Авто)'], ['code', '📲 Код / JSON'], ['pwa', '🏠 Телефон и ПК'], ['gdrive', '📁 Google Диск']].map(function (t) {
               return '<button class="btn ' + (sub === t[0] ? 'btn-primary' : '') + '" onclick="state.syncSub=\'' + t[0] + '\';saveState(true);renderApp();">' + t[1] + '</button>';
             }).join('') +
           '</div>' +
@@ -3988,6 +4454,22 @@
       showEnvWarning('⚠️ На этом устройстве поймана ошибка скрипта: <code>' + esc(msg) + '</code>. Попробуй открыть ссылку в Chrome/Safari напрямую.');
     });
 
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') {
+        maybeAutoPull('focus');
+      } else if (document.visibilityState === 'hidden' && syncTimer) {
+        // Попытка дожать несохранённые правки при сворачивании вкладки
+        clearTimeout(syncTimer);
+        syncTimer = null;
+        const gs = getGistCfg();
+        if (gs.token && gs.auto !== false) syncWithGist('sync', { silent: true });
+      }
+    });
+
+    window.addEventListener('online', function () {
+      maybeAutoPull('online');
+    });
+
     window.addEventListener('DOMContentLoaded', function () {
       try {
         registerPwaManifest();
@@ -3996,15 +4478,18 @@
         applyFontSize();
         renderTimer();
         updateTopBar();
+        const gs = getGistCfg();
+        if (gs.token) setSyncStatus('idle', 'Проверка Git...', '');
         updateSyncUi();
         renderNav();
         renderApp();
+        if (gs.token && gs.auto !== false) maybeAutoPull('startup');
         if (isInIframe() && !storageAvailable) {
-          showEnvWarning('⚠️ Страница открыта внутри ограниченного <code>iframe</code> (например, Google Sites) и <code>localStorage</code> заблокирован — прогресс не сохранится. Размести файл как <code>index.html</code> на Netlify Drop, Cloudflare Pages или GitHub Pages.');
+          showEnvWarning('⚠️ Страница открыта внутри ограниченного <code>iframe</code> (например, Google Sites) и <code>localStorage</code> заблокирован — прогресс не сохранится. Размести файл как <code>index.html</code> на GitHub Pages.');
         } else if (!storageAvailable) {
           showEnvWarning('⚠️ Браузер ограничил доступ к <code>localStorage</code> (приватный режим или встроенный просмотрщик) — изменения хранятся только до закрытия вкладки.');
         } else if (isInIframe()) {
-          showEnvWarning('ℹ️ Страница открыта внутри <code>iframe</code> (Google Sites / превью). На телефоне часть функций (нижнее меню, PWA, бэкапы) может работать нестабильно — лучше открывать прямую HTTPS-ссылку.');
+          showEnvWarning('ℹ️ Страница открыта внутри <code>iframe</code> (Google Sites / превью). На телефоне часть функций может работать нестабильно — открывай прямую HTTPS-ссылку GitHub Pages.');
         }
       } catch (e) {
         const root = document.getElementById('app');
